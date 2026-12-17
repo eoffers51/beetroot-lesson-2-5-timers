@@ -15,6 +15,11 @@
  *
  * Both callbacks run in the esp_timer task (task dispatch, the default)
  * [esp-idf-headers, esp_timer.h, lines 20-39].
+ *
+ * T03: a task watchdog (TWDT) user "fan_timers" is reset by a 1 s periodic
+ *      heartbeat timer, also run by the esp_timer task. If that task stops
+ *      running callbacks, the TWDT reports it after CONFIG_ESP_TASK_WDT_TIMEOUT_S.
+ *      FAN_FAULT_BLOCK 1 makes the fan-off callback block on purpose.
  */
 
 #include <stdbool.h>
@@ -22,6 +27,7 @@
 
 #include "esp_err.h"
 #include "esp_log.h"
+#include "esp_task_wdt.h"
 #include "esp_timer.h"
 #include "led_strip.h"
 
@@ -62,12 +68,22 @@ _Static_assert(FAN_ON_TIME_S < FAN_PERIOD_S, "FAN_ON_TIME_S must be shorter than
 #define FAN_ON_TIME_US          ((uint64_t)FAN_ON_TIME_S * US_PER_S)
 #define US_PER_MS               (1000LL)
 
+/* Heartbeat: must be well below the TWDT timeout. The timeout is 5 s in this
+ * project's sdkconfig (CONFIG_ESP_TASK_WDT_TIMEOUT_S=5, firmware/sdkconfig:2035). */
+#define HEARTBEAT_PERIOD_US     (1ULL * US_PER_S)
+
+/* Fault injection for the watchdog test. 0 = normal, 1 = the fan-off callback
+ * blocks forever, before it switches the fan off. Never 1 in a release. */
+#define FAN_FAULT_BLOCK         (0)
+
 static const char *TAG = "fan";
 
 /* File-wide handle of the LED driver [barr-c-2018, 7.1.j, p.61]. */
 static led_strip_handle_t g_fan_led;
 static esp_timer_handle_t g_period_timer;
 static esp_timer_handle_t g_off_timer;
+static esp_timer_handle_t g_heartbeat_timer;
+static esp_task_wdt_user_handle_t g_wdt_user;
 
 static void
 fan_led_init (void)
@@ -122,6 +138,13 @@ static void
 fan_off_cb (void *p_arg)
 {
     (void)p_arg;
+#if FAN_FAULT_BLOCK
+    ESP_LOGE(TAG, "FAULT: fan-off callback blocks now, t=%lld ms", uptime_ms());
+    for (;;)
+    {
+        /* Busy wait on purpose: the esp_timer task never returns from here. */
+    }
+#endif
     fan_set(false);
     ESP_LOGI(TAG, "FAN OFF  t=%lld ms", uptime_ms());
 }
@@ -146,6 +169,15 @@ fan_cycle_start (void *p_arg)
     }
 }
 
+/* Heartbeat callback: proves that the esp_timer task still runs callbacks.
+ * esp_task_wdt_reset_user() [esp-idf-headers, esp_task_wdt.h, line 138]. */
+static void
+heartbeat_cb (void *p_arg)
+{
+    (void)p_arg;
+    (void)esp_task_wdt_reset_user(g_wdt_user);
+}
+
 static void
 fan_timers_init (void)
 {
@@ -164,6 +196,20 @@ fan_timers_init (void)
 
     ESP_ERROR_CHECK(esp_timer_create(&period_args, &g_period_timer));
     ESP_ERROR_CHECK(esp_timer_create(&off_args, &g_off_timer));
+
+    const esp_timer_create_args_t heartbeat_args = {
+        .callback        = heartbeat_cb,
+        .arg             = NULL,
+        .dispatch_method = ESP_TIMER_TASK,
+        .name            = "heartbeat",
+    };
+
+    ESP_ERROR_CHECK(esp_timer_create(&heartbeat_args, &g_heartbeat_timer));
+
+    /* The TWDT is started at boot (CONFIG_ESP_TASK_WDT_INIT=y, sdkconfig:2031);
+     * a user can be added only to a running TWDT
+     * [esp-idf-headers, esp_task_wdt.h, line 112]. */
+    ESP_ERROR_CHECK(esp_task_wdt_add_user("fan_timers", &g_wdt_user));
 }
 
 void
@@ -171,8 +217,10 @@ app_main (void)
 {
     fan_led_init();
     fan_timers_init();
-    ESP_LOGI(TAG, "boot: fan LED on GPIO%d, period %u s, on time %u s",
-             FAN_LED_GPIO, FAN_PERIOD_S, FAN_ON_TIME_S);
+    ESP_LOGI(TAG, "boot: fan LED on GPIO%d, period %u s, on time %u s, fault block %d",
+             FAN_LED_GPIO, FAN_PERIOD_S, FAN_ON_TIME_S, FAN_FAULT_BLOCK);
+
+    ESP_ERROR_CHECK(esp_timer_start_periodic(g_heartbeat_timer, HEARTBEAT_PERIOD_US));
 
     ESP_ERROR_CHECK(esp_timer_start_periodic(g_period_timer, FAN_PERIOD_US));
     fan_cycle_start(NULL);   /* first run at once; the periodic timer gives the next ones */
