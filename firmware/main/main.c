@@ -5,7 +5,16 @@
  * one colour = fan running, dark = fan stopped.
  *
  * T01: project, LED driver, first sign of life.
- * The single wait in app_main() is allowed in T01 only; T02 removes it.
+ * T02: the fan cycle with two esp_timer timers. No waits, no loop, no task of
+ *      our own: app_main() starts the timers and returns.
+ *
+ *   periodic timer "fan_period" (every FAN_PERIOD_S) --> fan_cycle_start()
+ *        fan ON, then starts the one-shot timer
+ *   one-shot timer "fan_off" (FAN_ON_TIME_S later)   --> fan_off_cb()
+ *        fan OFF
+ *
+ * Both callbacks run in the esp_timer task (task dispatch, the default)
+ * [esp-idf-headers, esp_timer.h, lines 20-39].
  */
 
 #include <stdbool.h>
@@ -13,8 +22,7 @@
 
 #include "esp_err.h"
 #include "esp_log.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
+#include "esp_timer.h"
 #include "led_strip.h"
 
 /* U1 (XL-5050RGBC-WS2812B) DI is on GPIO48 through link "RGB"
@@ -33,12 +41,33 @@
 #define FAN_ON_GREEN            (0U)
 #define FAN_ON_BLUE             (32U)
 
-#define T01_SHOW_TIME_MS        (1000U)
+/* Schedule. Release values from the homework: 15 min ON every 60 min.
+ * FAN_DEBUG_TIMING 1 keeps the same 1:4 ratio in seconds (homework allows it). */
+#define FAN_DEBUG_TIMING        (1)
+
+#if FAN_DEBUG_TIMING
+#define FAN_PERIOD_S            (8U)
+#define FAN_ON_TIME_S           (2U)
+#else
+#define FAN_PERIOD_S            (60U * 60U)     /* 1 hour */
+#define FAN_ON_TIME_S           (15U * 60U)     /* 15 minutes */
+#endif
+
+/* The fan must be off before the next period starts. */
+_Static_assert(FAN_ON_TIME_S < FAN_PERIOD_S, "FAN_ON_TIME_S must be shorter than FAN_PERIOD_S");
+
+/* esp_timer takes microseconds (uint64_t) [esp-idf-headers, esp_timer.h, lines 165, 197]. */
+#define US_PER_S                (1000000ULL)
+#define FAN_PERIOD_US           ((uint64_t)FAN_PERIOD_S * US_PER_S)
+#define FAN_ON_TIME_US          ((uint64_t)FAN_ON_TIME_S * US_PER_S)
+#define US_PER_MS               (1000LL)
 
 static const char *TAG = "fan";
 
 /* File-wide handle of the LED driver [barr-c-2018, 7.1.j, p.61]. */
 static led_strip_handle_t g_fan_led;
+static esp_timer_handle_t g_period_timer;
+static esp_timer_handle_t g_off_timer;
 
 static void
 fan_led_init (void)
@@ -81,15 +110,72 @@ fan_set (bool b_is_on)
     }
 }
 
+/* Time since boot in ms, for the log [esp-idf-headers, esp_timer.h, line 332]. */
+static int64_t
+uptime_ms (void)
+{
+    return esp_timer_get_time() / US_PER_MS;
+}
+
+/* One-shot callback: end of the run time. Runs in the esp_timer task. */
+static void
+fan_off_cb (void *p_arg)
+{
+    (void)p_arg;
+    fan_set(false);
+    ESP_LOGI(TAG, "FAN OFF  t=%lld ms", uptime_ms());
+}
+
+/* Start of a cycle: fan on, then arm the one-shot for the run time.
+ * Called by the periodic timer, and once directly from app_main() at boot. */
+static void
+fan_cycle_start (void *p_arg)
+{
+    (void)p_arg;
+    fan_set(true);
+    ESP_LOGI(TAG, "FAN ON   t=%lld ms", uptime_ms());
+
+    /* A start on a running timer is refused with ESP_ERR_INVALID_STATE
+     * [esp-idf-headers, esp_timer.h, lines 159-165]: this is the protection
+     * against a second start during a run. */
+    esp_err_t err = esp_timer_start_once(g_off_timer, FAN_ON_TIME_US);
+
+    if (ESP_OK != err)
+    {
+        ESP_LOGW(TAG, "off timer not started: %s", esp_err_to_name(err));
+    }
+}
+
+static void
+fan_timers_init (void)
+{
+    const esp_timer_create_args_t period_args = {
+        .callback        = fan_cycle_start,
+        .arg             = NULL,
+        .dispatch_method = ESP_TIMER_TASK,
+        .name            = "fan_period",
+    };
+    const esp_timer_create_args_t off_args = {
+        .callback        = fan_off_cb,
+        .arg             = NULL,
+        .dispatch_method = ESP_TIMER_TASK,
+        .name            = "fan_off",
+    };
+
+    ESP_ERROR_CHECK(esp_timer_create(&period_args, &g_period_timer));
+    ESP_ERROR_CHECK(esp_timer_create(&off_args, &g_off_timer));
+}
+
 void
 app_main (void)
 {
     fan_led_init();
-    ESP_LOGI(TAG, "boot: fan LED on GPIO%d ready", FAN_LED_GPIO);
+    fan_timers_init();
+    ESP_LOGI(TAG, "boot: fan LED on GPIO%d, period %u s, on time %u s",
+             FAN_LED_GPIO, FAN_PERIOD_S, FAN_ON_TIME_S);
 
-    fan_set(true);
-    ESP_LOGI(TAG, "FAN ON");
-    vTaskDelay(pdMS_TO_TICKS(T01_SHOW_TIME_MS));   /* T01 only, removed in T02 */
-    fan_set(false);
-    ESP_LOGI(TAG, "FAN OFF");
+    ESP_ERROR_CHECK(esp_timer_start_periodic(g_period_timer, FAN_PERIOD_US));
+    fan_cycle_start(NULL);   /* first run at once; the periodic timer gives the next ones */
+
+    ESP_LOGI(TAG, "app_main returns");
 }
