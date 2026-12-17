@@ -20,6 +20,10 @@
  *      heartbeat timer, also run by the esp_timer task. If that task stops
  *      running callbacks, the TWDT reports it after CONFIG_ESP_TASK_WDT_TIMEOUT_S.
  *      FAN_FAULT_BLOCK 1 makes the fan-off callback block on purpose.
+ *
+ * T04: the LED colour shows the state: dim green = waiting, blue = fan
+ *      running, red = the last reset came from the task watchdog. The red
+ *      colour is held by a one-shot timer, then the cycle starts.
  */
 
 #include <stdbool.h>
@@ -27,6 +31,7 @@
 
 #include "esp_err.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "esp_task_wdt.h"
 #include "esp_timer.h"
 #include "led_strip.h"
@@ -42,10 +47,19 @@
 /* RMT tick: 0 selects the driver default of 10 MHz (led_strip_rmt.h, KI-129). */
 #define FAN_LED_RMT_RES_HZ      (10U * 1000U * 1000U)
 
-/* "Fan running" colour, 0..255 per channel. Low value: the LED is very bright. */
-#define FAN_ON_RED              (0U)
+/* State colours, 0..255 per channel. Low values: the LED is very bright. */
+#define FAN_ON_RED              (0U)    /* fan running: blue */
 #define FAN_ON_GREEN            (0U)
 #define FAN_ON_BLUE             (32U)
+#define WAIT_RED                (0U)    /* fan stopped, waiting: dim green */
+#define WAIT_GREEN              (4U)
+#define WAIT_BLUE               (0U)
+#define FAULT_RED               (32U)   /* last reset by the task watchdog: red */
+#define FAULT_GREEN             (0U)
+#define FAULT_BLUE              (0U)
+
+/* How long the fault colour is shown after a watchdog reset. */
+#define FAULT_SHOW_US           (3ULL * 1000000ULL)
 
 /* Schedule. Release values from the homework: 15 min ON every 60 min.
  * FAN_DEBUG_TIMING 1 keeps the same 1:4 ratio in seconds (homework allows it). */
@@ -84,6 +98,7 @@ static esp_timer_handle_t g_period_timer;
 static esp_timer_handle_t g_off_timer;
 static esp_timer_handle_t g_heartbeat_timer;
 static esp_task_wdt_user_handle_t g_wdt_user;
+static esp_timer_handle_t g_fault_show_timer;
 
 static void
 fan_led_init (void)
@@ -109,20 +124,28 @@ fan_led_init (void)
     ESP_ERROR_CHECK(led_strip_clear(g_fan_led));  /* start with the fan off */
 }
 
-/* Switch the simulated fan. b_is_on: true = running colour, false = dark
- * [barr-c-2018, 7.1.m, p.61]. Sends one data frame on GPIO48. */
+/* Show one colour. Sends one data frame on GPIO48 and returns when it is out
+ * (about 28 us, measured in T02; the driver waits for the RMT to finish). */
+static void
+led_show (uint32_t red, uint32_t green, uint32_t blue)
+{
+    ESP_ERROR_CHECK(led_strip_set_pixel(g_fan_led, FAN_LED_INDEX, red, green, blue));
+    ESP_ERROR_CHECK(led_strip_refresh(g_fan_led));
+}
+
+/* Switch the simulated fan. b_is_on: true = running colour, false = waiting
+ * colour [barr-c-2018, 7.1.m, p.61]. Called from the timer callbacks: the
+ * frame is short, so the other callbacks are delayed by tens of us only. */
 static void
 fan_set (bool b_is_on)
 {
     if (b_is_on)
     {
-        ESP_ERROR_CHECK(led_strip_set_pixel(g_fan_led, FAN_LED_INDEX,
-                                            FAN_ON_RED, FAN_ON_GREEN, FAN_ON_BLUE));
-        ESP_ERROR_CHECK(led_strip_refresh(g_fan_led));
+        led_show(FAN_ON_RED, FAN_ON_GREEN, FAN_ON_BLUE);
     }
     else
     {
-        ESP_ERROR_CHECK(led_strip_clear(g_fan_led));
+        led_show(WAIT_RED, WAIT_GREEN, WAIT_BLUE);
     }
 }
 
@@ -178,6 +201,23 @@ heartbeat_cb (void *p_arg)
     (void)esp_task_wdt_reset_user(g_wdt_user);
 }
 
+/* Start the fan schedule: first run at once, then every FAN_PERIOD_S. */
+static void
+fan_schedule_start (void)
+{
+    ESP_ERROR_CHECK(esp_timer_start_periodic(g_period_timer, FAN_PERIOD_US));
+    fan_cycle_start(NULL);
+}
+
+/* One-shot callback: the fault colour was shown long enough. */
+static void
+fault_show_done_cb (void *p_arg)
+{
+    (void)p_arg;
+    ESP_LOGI(TAG, "fault colour off, schedule starts");
+    fan_schedule_start();
+}
+
 static void
 fan_timers_init (void)
 {
@@ -206,6 +246,15 @@ fan_timers_init (void)
 
     ESP_ERROR_CHECK(esp_timer_create(&heartbeat_args, &g_heartbeat_timer));
 
+    const esp_timer_create_args_t fault_args = {
+        .callback        = fault_show_done_cb,
+        .arg             = NULL,
+        .dispatch_method = ESP_TIMER_TASK,
+        .name            = "fault_show",
+    };
+
+    ESP_ERROR_CHECK(esp_timer_create(&fault_args, &g_fault_show_timer));
+
     /* The TWDT is started at boot (CONFIG_ESP_TASK_WDT_INIT=y, sdkconfig:2031);
      * a user can be added only to a running TWDT
      * [esp-idf-headers, esp_task_wdt.h, line 112]. */
@@ -222,8 +271,25 @@ app_main (void)
 
     ESP_ERROR_CHECK(esp_timer_start_periodic(g_heartbeat_timer, HEARTBEAT_PERIOD_US));
 
-    ESP_ERROR_CHECK(esp_timer_start_periodic(g_period_timer, FAN_PERIOD_US));
-    fan_cycle_start(NULL);   /* first run at once; the periodic timer gives the next ones */
+    /* Why was the chip reset? [esp-idf-headers, esp_system.h, lines 38, 92].
+     * A TWDT panic leaves the hint ESP_RST_TASK_WDT: esp-idf v6.1.1,
+     * components/esp_system/panic.c:474-476 and port/soc/esp32s3/reset_reason.c. */
+    esp_reset_reason_t reason = esp_reset_reason();
+
+    ESP_LOGI(TAG, "reset reason %d%s", (int)reason,
+             (ESP_RST_TASK_WDT == reason) ? " (task watchdog)" : "");
+
+    if (ESP_RST_TASK_WDT == reason)
+    {
+        led_show(FAULT_RED, FAULT_GREEN, FAULT_BLUE);
+        ESP_LOGW(TAG, "last reset by the task watchdog: fault colour for %llu ms",
+                 FAULT_SHOW_US / 1000ULL);
+        ESP_ERROR_CHECK(esp_timer_start_once(g_fault_show_timer, FAULT_SHOW_US));
+    }
+    else
+    {
+        fan_schedule_start();   /* first run at once; the periodic timer gives the next ones */
+    }
 
     ESP_LOGI(TAG, "app_main returns");
 }

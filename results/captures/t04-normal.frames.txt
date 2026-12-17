@@ -1,0 +1,13 @@
+CAPTURE: evidence/captures/2026-12-17-s3-t04-normal.sr  rate 4 MHz  resolution 0.25 us  length 20.000 s
+FRAMES: 7
+  #          t s state bits        G,R,B   len us
+  0     1.789578 OTHER   24        0,0,0    27.75
+  1     1.790566    ON   24       0,0,32    28.25
+  2     3.793653   OFF   24        4,0,0    28.00
+  3     9.793285    ON   24       0,0,32    28.25
+  4    11.794437   OFF   24        4,0,0    28.25
+  5    17.796050    ON   24       0,0,32    28.25
+  6    19.797206   OFF   24        4,0,0    28.00
+PERIOD (ON frame to ON frame): n=2  mean 8.002742 s  min 8.002719  max 8.002765  max |error| 2.765 ms  (nominal 8 s, tol ±5 ms) -> PASS
+ON TIME (ON frame to OFF frame): n=3  mean 2.001798 s  min 2.001152  max 2.003088  max |error| 3.088 ms  (nominal 2 s, tol ±5 ms) -> PASS
+FRAME LENGTH: n=7  min 27.75 us  max 28.25 us  (first rise to last fall, resolution 0.25 us)

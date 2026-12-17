@@ -1,0 +1,18 @@
+CAPTURE: evidence/captures/2026-12-17-s3-t02-fan-cycle.sr  rate 4 MHz  resolution 0.25 us  length 45.000 s
+FRAMES: 12
+  #          t s state bits        G,R,B   len us
+  0     1.996497    ON   24       0,0,32    28.25
+  1     3.997663   OFF   24        0,0,0    28.00
+  2     9.999253    ON   24       0,0,32    28.25
+  3    12.000411   OFF   24        0,0,0    28.00
+  4    18.002009    ON   24       0,0,32    28.25
+  5    20.003166   OFF   24        0,0,0    28.00
+  6    26.004767    ON   24       0,0,32    28.25
+  7    28.005933   OFF   24        0,0,0    28.00
+  8    34.007522    ON   24       0,0,32    28.25
+  9    36.008681   OFF   24        0,0,0    27.75
+ 10    42.010279    ON   24       0,0,32    28.00
+ 11    44.011435   OFF   24        0,0,0    28.00
+PERIOD (ON frame to ON frame): n=5  mean 8.002756 s  min 8.002755  max 8.002758  max |error| 2.758 ms  (nominal 8 s, tol ±5 ms) -> PASS
+ON TIME (ON frame to OFF frame): n=6  mean 2.001160 s  min 2.001156  max 2.001166  max |error| 1.166 ms  (nominal 2 s, tol ±5 ms) -> PASS
+FRAME LENGTH: n=12  min 27.75 us  max 28.25 us  (first rise to last fall, resolution 0.25 us)

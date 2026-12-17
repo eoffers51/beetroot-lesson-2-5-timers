@@ -1,0 +1,15 @@
+CAPTURE: projects/lesson-2-5-timers/evidence/captures/2026-12-17-s3-t04-fault-panic.sr  rate 4 MHz  resolution 0.25 us  length 25.000 s
+FRAMES: 9
+  #          t s state bits        G,R,B   len us
+  0     0.658521 OTHER   24        0,0,0    28.00
+  1     0.660612 OTHER   24       0,32,0    28.25
+  2     3.668007    ON   24       0,0,32    28.25
+  3    11.034614 OTHER   24        0,0,0    28.00
+  4    11.036705 OTHER   24       0,32,0    28.25
+  5    14.044100    ON   24       0,0,32    28.25
+  6    21.410700 OTHER   24        0,0,0    27.75
+  7    21.412791 OTHER   24       0,32,0    28.25
+  8    24.420187    ON   24       0,0,32    28.25
+PERIOD (ON frame to ON frame): n=2  mean 10.376090 s  min 10.376086  max 10.376093  max |error| 2376.093 ms  (nominal 8 s, tol ±5 ms) -> FAIL
+ON TIME (ON frame to OFF frame): no values
+FRAME LENGTH: n=9  min 27.75 us  max 28.25 us  (first rise to last fall, resolution 0.25 us)

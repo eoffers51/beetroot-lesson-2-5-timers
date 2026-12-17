@@ -1,0 +1,8 @@
+CAPTURE: projects/lesson-2-5-timers/evidence/captures/2026-12-17-s3-t03-fault1-boot.sr  rate 4 MHz  resolution 0.25 us  length 12.000 s
+FRAMES: 2
+  #          t s state bits        G,R,B   len us
+  0     1.759651   OFF   24        0,0,0    28.00
+  1     1.760566    ON   24       0,0,32    28.00
+PERIOD (ON frame to ON frame): no values
+ON TIME (ON frame to OFF frame): no values
+FRAME LENGTH: n=2  min 28.00 us  max 28.00 us  (first rise to last fall, resolution 0.25 us)
